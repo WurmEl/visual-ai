@@ -12,10 +12,12 @@ project-created GPD split.
   remain unchanged in the train split and are reported by
   `results/gpd_audit.json`.
 - The improved audit uses true Hamming distance on 64-bit 8x8 average hashes
-  with threshold 4. It reports 5,000 bounded candidate pairs, 2,211
-  cross-split candidate pairs, and 346 possible test images. These are
-  possible perceptual matches, not confirmed duplicates; contact-sheet review
-  is required before calling them leakage. The split was not changed.
+  with threshold 4. The complete audit found 13,009 possible perceptual
+  pairs, of which 5,000 are saved as bounded review examples. There are
+  5,911 complete cross-split candidate pairs and 563 possible affected test
+  images. These are possible perceptual matches, not confirmed duplicates;
+  contact-sheet/manual review is required before calling them leakage. The
+  split was not changed and the audit completed with no unreadable files.
 - Baseline metrics were recomputed with scikit-learn and match the original
   report: test ROC-AUC `0.9162718913`, accuracy `0.8467`, precision `0.8317`,
   recall `0.9012`, and F1 `0.8650`.
@@ -77,15 +79,36 @@ exports are `results/adaptation/test_predictions.csv` and
 `validation_predictions.csv`; rows are keyed by image path rather than array
 position.
 
-The diagnostic exclusion analysis removes 346 possible test images and
-retains 3,254 images. It is not a corrected result: possible perceptual
-matches are not confirmed duplicates, and no model or threshold was tuned
-with this analysis. The primary test results above remain unchanged.
+The complete-audit diagnostic exclusion analysis removes 563 possible test
+images and retains 3,037 images. The resulting diagnostic metrics are stored
+in `results/adaptation/sensitivity_metrics.json`. It is not a corrected
+result: possible perceptual matches are not confirmed duplicates, and no
+model or threshold was tuned with this analysis. The primary test results
+above remain unchanged.
+
+## Qualitative prediction examples
+
+Four deterministic contact sheets are generated from the saved 3,600-image
+test export under `results/adaptation/qualitative/`:
+
+- `both_correct.png`
+- `baseline_wrong_mlp_correct.png`
+- `baseline_correct_mlp_wrong.png`
+- `borderline.png`
+
+Each example includes the ground-truth label, original FGAesQ score and
+class, and adapted MLP probability and class. The selection illustrates
+prediction differences only; it does not establish which visual properties
+caused a prediction.
 
 ## Limitations
 
 The split is project-created rather than the original published GPD split.
 The perceptual duplicate audit is diagnostic and intentionally conservative;
-it does not establish semantic identity for every flagged pair. Conflicting
-exact labels and possible cross-split near duplicates should be discussed
-before treating these results as a final academic conclusion.
+an average-hash distance does not establish semantic identity. Candidate
+counts are therefore not leakage counts. The optional review CSV leaves all
+candidate statuses blank and requires manual evidence before marking a pair
+as confirmed. Conflicting exact labels and possible cross-split near
+duplicates should be discussed before treating these results as a final
+academic conclusion. Results were measured only on GPD and do not establish
+performance on other food-photography datasets.

@@ -93,3 +93,21 @@ def test_perceptual_hamming_distance_and_candidate_threshold() -> None:
     pairs = audit.candidate_pairs({"a": 0, "b": 1, "c": 1 << 20}, 1, 10)
     assert ("a", "b", 1) in pairs
     assert all(distance <= 1 for _, _, distance in pairs)
+
+
+def test_audit_reporting_limit_does_not_change_aggregate_counts() -> None:
+    audit = load_script("audit_gpd")
+    hashes = {"a": 0, "b": 1, "c": 2, "d": 1 << 20}
+    rows = {
+        "a": {"split": "train"},
+        "b": {"split": "test"},
+        "c": {"split": "validation"},
+        "d": {"split": "train"},
+    }
+    complete = audit.candidate_pairs(hashes, 1)
+    limited = audit.candidate_pairs(hashes, 1, 1)
+    full_stats = audit.pair_statistics(complete, rows)
+    limited_stats = audit.pair_statistics(limited, rows)
+    assert full_stats["pair_count"] >= limited_stats["pair_count"]
+    assert full_stats["cross_split_pairs"] != limited_stats["cross_split_pairs"]
+    assert full_stats["cross_split_test_paths"] == ["b"]

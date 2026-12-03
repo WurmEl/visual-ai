@@ -22,7 +22,11 @@ def hamming_distance(left: int, right: int) -> int:
     return (left ^ right).bit_count()
 
 
-def candidate_pairs(hashes: dict[str, int], max_hamming: int, limit: int) -> list[tuple[str, str, int]]:
+def candidate_pairs(
+    hashes: dict[str, int],
+    max_hamming: int,
+    limit: int | None = None,
+) -> list[tuple[str, str, int]]:
     if max_hamming < 0:
         raise ValueError("max_hamming must be non-negative.")
     chunk_count = min(64, max_hamming + 1)
@@ -42,7 +46,8 @@ def candidate_pairs(hashes: dict[str, int], max_hamming: int, limit: int) -> lis
         for left, right in pairs
         if hamming_distance(hashes[left], hashes[right]) <= max_hamming
     ]
-    return sorted(distances, key=lambda item: (item[2], item[0], item[1]))[:limit]
+    distances.sort(key=lambda item: (item[2], item[0], item[1]))
+    return distances if limit is None else distances[:limit]
 
 
 def write_contact_sheet(
@@ -84,6 +89,55 @@ def write_contact_sheet(
     canvas.save(output)
 
 
+def write_review_csv(
+    pairs: list[tuple[str, str, int]],
+    rows_by_path: dict[str, dict[str, str]],
+    output: Path,
+) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("w", newline="", encoding="utf-8") as stream:
+        fields = [
+            "left", "right", "hamming_distance", "left_label", "right_label",
+            "left_split", "right_split", "test_involved", "review_status", "review_notes",
+        ]
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        for left, right, distance in pairs:
+            writer.writerow({
+                "left": left,
+                "right": right,
+                "hamming_distance": distance,
+                "left_label": rows_by_path[left]["label"],
+                "right_label": rows_by_path[right]["label"],
+                "left_split": rows_by_path[left]["split"],
+                "right_split": rows_by_path[right]["split"],
+                "test_involved": "test" in (rows_by_path[left]["split"], rows_by_path[right]["split"]),
+                "review_status": "",
+                "review_notes": "",
+            })
+
+
+def pair_statistics(
+    pairs: list[tuple[str, str, int]],
+    rows_by_path: dict[str, dict[str, str]],
+) -> dict[str, object]:
+    cross_split = [
+        pair for pair in pairs
+        if rows_by_path[pair[0]]["split"] != rows_by_path[pair[1]]["split"]
+    ]
+    test_paths = sorted({
+        path
+        for left, right, _ in cross_split
+        for path in (left, right)
+        if rows_by_path[path]["split"] == "test"
+    })
+    return {
+        "pair_count": len(pairs),
+        "cross_split_pairs": len(cross_split),
+        "cross_split_test_paths": test_paths,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Audit exact and obvious perceptual duplicates.")
     parser.add_argument("--manifest", type=Path, default=ROOT / "data" / "gpd_baseline_manifest.csv")
@@ -93,14 +147,18 @@ def main() -> int:
     parser.add_argument("--max-pairs", type=int, default=5000)
     args = parser.parse_args()
     with args.manifest.resolve().open(newline="", encoding="utf-8") as stream:
-        rows = [row for row in csv.DictReader(stream) if not row.get("error")]
+        manifest_rows = list(csv.DictReader(stream))
+    manifest_errors = [row for row in manifest_rows if row.get("error")]
+    rows = [row for row in manifest_rows if not row.get("error")]
     exact = defaultdict(list)
     perceptual_hashes: dict[str, int] = {}
+    unreadable: list[dict[str, str]] = []
     for row in rows:
         exact[row["sha256"]].append(row)
         try:
             perceptual_hashes[row["path"]] = average_hash(args.data_root.resolve() / row["path"])
-        except Exception:
+        except Exception as error:
+            unreadable.append({"path": row["path"], "error": str(error)})
             continue
     conflicts = [
         {"sha256": key, "paths": [row["path"] for row in group], "labels": sorted({row["label"] for row in group})}
@@ -108,7 +166,8 @@ def main() -> int:
         if len({row["label"] for row in group}) > 1
     ]
     rows_by_path = {row["path"]: row for row in rows}
-    pairs = candidate_pairs(perceptual_hashes, args.max_hamming, args.max_pairs)
+    all_pairs = candidate_pairs(perceptual_hashes, args.max_hamming)
+    pairs = all_pairs[:args.max_pairs]
     pair_records = [
         {
             "left": left,
@@ -122,27 +181,36 @@ def main() -> int:
         }
         for left, right, distance in pairs
     ]
-    cross_split = [pair for pair in pair_records if pair["left_split"] != pair["right_split"]]
-    test_images = sorted({
-        path
-        for pair in cross_split
-        if pair["test_involved"]
-        for path in (pair["left"], pair["right"])
-        if rows_by_path[path]["split"] == "test"
-    })
     contact_sheet = args.output.resolve().with_name("gpd_near_duplicate_contact_sheet.png")
+    review_csv = args.output.resolve().with_name("gpd_near_duplicate_review.csv")
     write_contact_sheet(pairs, rows_by_path, args.data_root.resolve(), contact_sheet)
+    write_review_csv(pairs, rows_by_path, review_csv)
+    statistics = pair_statistics(all_pairs, rows_by_path)
+    reported_statistics = pair_statistics(pairs, rows_by_path)
+    complete = not manifest_errors and not unreadable
     report = {
+        "manifest_rows": len(manifest_rows),
         "images": len(rows),
+        "audit_complete": complete,
+        "incomplete_reasons": (
+            (["manifest_rows_with_errors"] if manifest_errors else [])
+            + (["unreadable_or_missing_images"] if unreadable else [])
+        ),
+        "manifest_error_rows": manifest_errors,
+        "unreadable_images": unreadable,
         "exact_duplicate_groups": sum(len(group) > 1 for group in exact.values()),
         "conflicting_exact_hash_groups": conflicts,
         "perceptual_hash": "8x8 average hash",
         "max_hamming": args.max_hamming,
+        "possible_perceptual_pair_count": statistics["pair_count"],
+        "reported_perceptual_pair_count": len(pairs),
         "possible_perceptual_pairs": pair_records,
-        "possible_cross_split_pairs": len(cross_split),
-        "possible_cross_split_test_images": len(test_images),
-        "possible_cross_split_test_paths": test_images,
+        "possible_cross_split_pairs": statistics["cross_split_pairs"],
+        "reported_cross_split_pairs": reported_statistics["cross_split_pairs"],
+        "possible_cross_split_test_images": len(statistics["cross_split_test_paths"]),
+        "possible_cross_split_test_paths": statistics["cross_split_test_paths"],
         "contact_sheet": str(contact_sheet),
+        "review_csv": str(review_csv),
         "note": "Perceptual pairs are candidates, not confirmed duplicates; the established split was not modified.",
     }
     args.output.resolve().parent.mkdir(parents=True, exist_ok=True)

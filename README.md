@@ -229,7 +229,10 @@ also writes `results\gpd_near_duplicate_contact_sheet.png`. A perceptual
 match is not proof of image identity; the established split is never
 modified. The current manifest has two exact hash groups with conflicting
 positive/negative labels. These rows remain in the train split and are not
-silently relabeled.
+silently relabeled. Aggregate counts are computed from all candidate pairs;
+`--max-pairs` limits only the saved examples and contact sheet. The audit also
+writes `results\gpd_near_duplicate_review.csv`, whose blank review fields can
+be filled manually with `confirmed_duplicate`, `unrelated`, or `uncertain`.
 
 Extract and cache all frozen 512-dimensional FGAesQ features:
 
@@ -288,6 +291,19 @@ python scripts\sensitivity_analysis.py
 
 The primary metrics remain those in `results\adaptation\metrics.json`; the
 sensitivity output is not used for model selection.
+
+Generate deterministic, report-ready qualitative examples from the saved
+test predictions:
+
+```powershell
+python scripts\create_qualitative_sheets.py
+```
+
+This writes four contact sheets under
+`results\adaptation\qualitative\`: both models correct, baseline wrong/MLP
+correct, baseline correct/MLP wrong, and borderline cases. Selection is
+seeded and based only on saved predictions and the validation-selected
+thresholds.
 
 ## Current status and next phase
 
