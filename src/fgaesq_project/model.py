@@ -134,6 +134,48 @@ def infer_batch(
     return results
 
 
+def extract_batch_features(
+    model: FGAesQ,
+    image_paths: list[Path],
+    device: torch.device,
+    *,
+    seeds: list[int] | None = None,
+) -> list[tuple[float | None, torch.Tensor | None, str]]:
+    if seeds is not None and len(seeds) != len(image_paths):
+        raise ValueError("seeds must have one entry per image path.")
+
+    preprocessor = DiffToken(clip_model=model.clip_model, patch_selection="random")
+    prepared: list[tuple[int, torch.Tensor, torch.Tensor, torch.Tensor]] = []
+    results: list[tuple[float | None, torch.Tensor | None, str]] = [
+        (None, None, "") for _ in image_paths
+    ]
+    for index, image_path in enumerate(image_paths):
+        try:
+            tensors = preprocess_image(
+                model,
+                image_path,
+                preprocessor=preprocessor,
+                seed=seeds[index] if seeds is not None else None,
+            )
+            prepared.append((index, *tensors))
+        except Exception as error:
+            results[index] = (None, None, f"{type(error).__name__}: {error}")
+
+    if not prepared:
+        return results
+
+    patches = torch.stack([item[1] for item in prepared]).to(device)
+    pos_embeds = torch.stack([item[2] for item in prepared]).to(device)
+    masks = torch.stack([item[3] for item in prepared]).to(device)
+    with torch.inference_mode():
+        features, (_, scores) = model(patches, pos_embeds, masks, flag=True)
+        features = features.detach().cpu()
+        scores = scores.squeeze(-1).detach().cpu().tolist()
+    for output_index, ((index, _, _, _), score) in enumerate(zip(prepared, scores)):
+        results[index] = (float(score), features[output_index], "")
+    return results
+
+
 def infer_image(
     model: FGAesQ,
     image_path: Path,

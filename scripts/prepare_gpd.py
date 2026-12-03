@@ -19,19 +19,26 @@ def read_rows(path: Path) -> list[dict[str, str]]:
 
 def create_split(rows: list[dict[str, str]], seed: int) -> tuple[dict[str, str], dict[str, object]]:
     usable = [row for row in rows if not row.get("error")]
+    groups: dict[str, list[dict[str, str]]] = defaultdict(list)
+    for row in usable:
+        groups[row["sha256"] or row["path"]].append(row)
+    conflicting_groups = sum(
+        len({row["label"] for row in group}) > 1 for group in groups.values()
+    )
     existing = {row.get("split", "") for row in usable}
     known = {"train", "validation", "test"}
     if existing and existing <= known and len(existing) == 3:
         return (
             {row["path"]: row["split"] for row in usable},
-            {"source": "preserved_existing", "seed": None, "fractions": None},
+            {
+                "source": "preserved_existing",
+                "seed": None,
+                "fractions": None,
+                "conflicting_hash_groups": conflicting_groups,
+            },
         )
     if not usable:
         raise ValueError("The input manifest contains no usable images.")
-
-    groups: dict[str, list[dict[str, str]]] = defaultdict(list)
-    for row in usable:
-        groups[row["sha256"] or row["path"]].append(row)
 
     targets = {"train": 0.70, "validation": 0.15, "test": 0.15}
     assignments: dict[str, str] = {}
@@ -61,6 +68,7 @@ def create_split(rows: list[dict[str, str]], seed: int) -> tuple[dict[str, str],
         "duplicate_groups_kept_together": True,
         "usable_images": len(usable),
         "excluded_invalid_images": len(rows) - len(usable),
+        "conflicting_hash_groups": conflicting_groups,
     }
     return assignments, metadata
 

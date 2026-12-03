@@ -9,5 +9,6 @@
   "group_key": "sha256",
   "duplicate_groups_kept_together": true,
   "usable_images": 24000,
-  "excluded_invalid_images": 0
+  "excluded_invalid_images": 0,
+  "conflicting_hash_groups": 2
 }

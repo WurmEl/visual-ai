@@ -4,8 +4,8 @@ This project evaluates and will eventually adapt the pretrained
 [FGAesQ](https://github.com/yzc-ippl/FG-IAA) image-aesthetic model to food
 photography from the Gourmet Photography Dataset (GPD). The current phase
 covers environment setup, dataset preparation, reproducible baseline
-evaluation, and feature extraction. Domain adaptation and training are not
-implemented.
+evaluation, frozen-feature extraction, and lightweight food-specific
+adaptation. Full-model fine-tuning is not implemented.
 
 ## Repository structure
 
@@ -209,13 +209,71 @@ python scripts\verify_features.py `
 The command prints the finite aesthetic score and feature shape for every
 image. It does not train a food-specific head.
 
+## Phase 3: frozen-feature adaptation
+
+Audit exact and obvious perceptual duplicates without changing the established
+split:
+
+```powershell
+python scripts\audit_gpd.py `
+  --manifest data\gpd_baseline_manifest.csv `
+  --data-root data\gpd `
+  --output results\gpd_audit.json
+```
+
+The audit records conflicting exact hashes and diagnostic perceptual-hash
+groups. The current manifest has two exact hash groups with conflicting
+positive/negative labels. These rows remain in the train split and are not
+silently relabeled. Perceptual groups are diagnostic only and do not alter
+the established split.
+
+Extract and cache all frozen 512-dimensional FGAesQ features:
+
+```powershell
+python scripts\extract_features.py `
+  --manifest data\gpd_baseline_manifest.csv `
+  --data-root data\gpd `
+  --checkpoint checkpoints\FGAesQ.pt `
+  --baseline-predictions results\baseline\predictions.csv `
+  --output results\features.npz `
+  --device auto `
+  --batch-size 64 `
+  --seed 20261124
+```
+
+The NPZ cache stores paths, labels, splits, hashes, per-image seeds,
+aesthetic scores, and features. A JSON sidecar validates the checkpoint
+hash, manifest contents, preprocessing configuration, seed, and feature
+dimension. Interrupted runs use `features.partial.npz` and can resume only
+when that metadata still matches. Extracted scores are checked against the
+baseline predictions with a `1e-5` absolute tolerance.
+
+Train the score-only logistic baseline, frozen-feature logistic model, MLP,
+and 25%/50%/100% nested training-data ablations:
+
+```powershell
+python scripts\train_adaptation.py `
+  --features results\features.npz `
+  --output-dir results\adaptation `
+  --seed 20261124 `
+  --bootstrap 1000
+```
+
+Standardization is fitted on training data only. Thresholds and early
+stopping use validation data only; the test set is evaluated once. Results
+and paired bootstrap ROC-AUC differences are written to
+`results\adaptation\metrics.json` and `model_comparison.csv`, with ROC and
+training-ablation plots.
+
 ## Current status and next phase
 
 Implemented: project-local paths, checkpoint loading with compatibility
 checks, CPU/CUDA device selection, explicit-error CSV inference, GPD
-manifesting, reproducible split preparation, cached baseline evaluation,
-report metrics/plots, and 512-dimensional feature verification.
+manifesting, reproducible split preparation, cache validation, duplicate
+auditing, cached baseline evaluation, 512-dimensional frozen-feature
+extraction, score/feature/MLP adaptation, ablations, bootstrap intervals,
+and report plots.
 
-Not implemented: food-specific scoring-head training or domain adaptation. The
-next phase after this baseline is a separately designed domain-adaptation
-experiment.
+Not implemented: full-model fine-tuning or a final academic report. The
+current adaptation experiments are lightweight classification heads over
+frozen released features.

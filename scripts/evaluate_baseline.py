@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import sys
@@ -57,6 +58,22 @@ def write_predictions(path: Path, rows: Iterable[dict[str, str]]) -> None:
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
         writer.writerows(rows)
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def manifest_sha256(rows: list[dict[str, str]]) -> str:
+    payload = "\n".join(
+        ",".join(row.get(key, "") for key in ("path", "label", "split", "sha256"))
+        for row in rows
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def binary_metrics(labels: np.ndarray, predictions: np.ndarray) -> dict[str, float | int | list[list[int]]]:
@@ -226,8 +243,24 @@ def main() -> int:
         raise ValueError("Manifest must contain train, validation, and test splits.")
 
     prediction_path = output_dir / "predictions.csv"
+    cache_metadata_path = output_dir / "cache_metadata.json"
+    current_cache_metadata = {
+        "format": 2,
+        "checkpoint_sha256": file_sha256(args.checkpoint.resolve()),
+        "manifest_sha256": manifest_sha256(rows),
+        "seed": args.seed,
+        "preprocess_config": "DiffToken:patch_selection=random,is_train=False,per_image_seed=stable_sha256",
+    }
     cached: dict[tuple[str, str, int], dict[str, str]] = {}
     if prediction_path.is_file() and not args.force:
+        if not cache_metadata_path.is_file():
+            raise ValueError("Prediction cache has no metadata. Re-run with --force to rebuild it.")
+        cache_metadata = json.loads(cache_metadata_path.read_text(encoding="utf-8"))
+        if cache_metadata != current_cache_metadata:
+            raise ValueError(
+                "Prediction cache metadata does not match the current checkpoint, manifest, "
+                "seed, or preprocessing. Re-run with --force to rebuild it."
+            )
         for row in read_csv(prediction_path):
             cached[(row["path"], row["sha256"], int(row["seed"]))] = row
 
@@ -237,7 +270,14 @@ def main() -> int:
         key = (row["path"], row["sha256"], args.seed)
         cached_row = cached.get(key)
         if cached_row is not None and (cached_row.get("score") or cached_row.get("error")):
-            predictions[row["path"]] = cached_row
+            predictions[row["path"]] = {
+                **cached_row,
+                "label": row["label"],
+                "split": row["split"],
+                "sha256": row["sha256"],
+                "path": row["path"],
+                "seed": str(args.seed),
+            }
         else:
             pending.append(row)
 
@@ -263,11 +303,27 @@ def main() -> int:
             if (start // args.batch_size + 1) % 10 == 0:
                 write_predictions(
                     prediction_path,
-                    [predictions[row["path"]] for row in rows if row["path"] in predictions],
+                    [
+                        {
+                            **predictions[row["path"]],
+                            "label": row["label"],
+                            "split": row["split"],
+                        }
+                        for row in rows
+                        if row["path"] in predictions
+                    ],
                 )
         write_predictions(
             prediction_path,
-            [predictions[row["path"]] for row in rows if row["path"] in predictions],
+            [
+                {
+                    **predictions[row["path"]],
+                    "label": row["label"],
+                    "split": row["split"],
+                }
+                for row in rows
+                if row["path"] in predictions
+            ],
         )
     runtime_seconds = time.perf_counter() - started
 
@@ -275,7 +331,20 @@ def main() -> int:
     valid_rows = [row for row in prediction_rows if row["score"] and not row["error"]]
     if not valid_rows:
         raise RuntimeError("No valid predictions were produced.")
-    write_predictions(prediction_path, prediction_rows)
+    write_predictions(
+        prediction_path,
+        [
+            {
+                **predictions[row["path"]],
+                "label": row["label"],
+                "split": row["split"],
+            }
+            for row in rows
+        ],
+    )
+    cache_metadata_path.write_text(
+        json.dumps(current_cache_metadata, indent=2) + "\n", encoding="utf-8"
+    )
 
     validation = [row for row in valid_rows if row["split"] == "validation"]
     test = [row for row in valid_rows if row["split"] == "test"]
@@ -306,12 +375,12 @@ def main() -> int:
         split_rows = [row for row in valid_rows if row["split"] == split]
         split_means[split] = {
             "count": len(split_rows),
-            "positive_mean_score": float(
-                np.mean([float(row["score"]) for row in split_rows if row["label"] == "positive"])
-            ),
-            "negative_mean_score": float(
-                np.mean([float(row["score"]) for row in split_rows if row["label"] == "negative"])
-            ),
+            "positive_mean_score": float(np.mean(
+                [float(row["score"]) for row in split_rows if row["label"] == "positive"]
+            )) if any(row["label"] == "positive" for row in split_rows) else None,
+            "negative_mean_score": float(np.mean(
+                [float(row["score"]) for row in split_rows if row["label"] == "negative"]
+            )) if any(row["label"] == "negative" for row in split_rows) else None,
         }
 
     metrics = {
