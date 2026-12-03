@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import hashlib
+import random
 import sys
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 
 
@@ -28,6 +31,20 @@ def resolve_device(requested: str = "auto") -> torch.device:
             "does not report CUDA availability."
         )
     return torch.device(requested)
+
+
+def seed_everything(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed % (2**32 - 1))
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.benchmark = False
+
+
+def stable_image_seed(base_seed: int, image_key: str) -> int:
+    digest = hashlib.sha256(image_key.encode("utf-8")).digest()
+    return (base_seed + int.from_bytes(digest[:8], "big")) % (2**32 - 1)
 
 
 def _state_dict(checkpoint: Any) -> dict[str, torch.Tensor]:
@@ -61,13 +78,60 @@ def load_model(checkpoint_path: Path, device: torch.device) -> FGAesQ:
     return model.to(device).eval()
 
 
-def preprocess_image(model: FGAesQ, image_path: Path) -> tuple[torch.Tensor, ...]:
+def preprocess_image(
+    model: FGAesQ,
+    image_path: Path,
+    *,
+    preprocessor: DiffToken | None = None,
+    seed: int | None = None,
+) -> tuple[torch.Tensor, ...]:
     from PIL import Image
 
+    if seed is not None:
+        seed_everything(seed)
     with Image.open(image_path) as image:
         image = image.convert("RGB")
-        preprocessor = DiffToken(clip_model=model.clip_model, patch_selection="random")
+        if preprocessor is None:
+            preprocessor = DiffToken(clip_model=model.clip_model, patch_selection="random")
         return preprocessor.process_image(image, is_train=False)
+
+
+def infer_batch(
+    model: FGAesQ,
+    image_paths: list[Path],
+    device: torch.device,
+    *,
+    seeds: list[int] | None = None,
+) -> list[tuple[float | None, str]]:
+    if seeds is not None and len(seeds) != len(image_paths):
+        raise ValueError("seeds must have one entry per image path.")
+
+    preprocessor = DiffToken(clip_model=model.clip_model, patch_selection="random")
+    prepared: list[tuple[int, torch.Tensor, torch.Tensor, torch.Tensor]] = []
+    results: list[tuple[float | None, str]] = [(None, "") for _ in image_paths]
+    for index, image_path in enumerate(image_paths):
+        try:
+            tensors = preprocess_image(
+                model,
+                image_path,
+                preprocessor=preprocessor,
+                seed=seeds[index] if seeds is not None else None,
+            )
+            prepared.append((index, *tensors))
+        except Exception as error:
+            results[index] = (None, f"{type(error).__name__}: {error}")
+
+    if not prepared:
+        return results
+
+    patches = torch.stack([item[1] for item in prepared]).to(device)
+    pos_embeds = torch.stack([item[2] for item in prepared]).to(device)
+    masks = torch.stack([item[3] for item in prepared]).to(device)
+    with torch.inference_mode():
+        scores = model(patches, pos_embeds, masks).squeeze(-1).detach().cpu().tolist()
+    for (index, _, _, _), score in zip(prepared, scores):
+        results[index] = (float(score), "")
+    return results
 
 
 def infer_image(
@@ -76,8 +140,9 @@ def infer_image(
     device: torch.device,
     *,
     return_features: bool = False,
+    seed: int | None = None,
 ) -> tuple[float, torch.Tensor | None]:
-    patches, pos_embed, mask = preprocess_image(model, image_path)
+    patches, pos_embed, mask = preprocess_image(model, image_path, seed=seed)
     patches = patches.unsqueeze(0).to(device)
     pos_embed = pos_embed.unsqueeze(0).to(device)
     mask = mask.unsqueeze(0).to(device)

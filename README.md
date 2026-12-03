@@ -1,19 +1,20 @@
 # FGAesQ Food Photography
 
-This project adapts the pretrained [FGAesQ](https://github.com/yzc-ippl/FG-IAA)
-image-aesthetic model to food photography from the Gourmet Photography Dataset
-(GPD). The current phase only covers environment setup, pretrained inference,
-dataset indexing, and feature extraction. Domain adaptation and training are
-not implemented.
+This project evaluates and will eventually adapt the pretrained
+[FGAesQ](https://github.com/yzc-ippl/FG-IAA) image-aesthetic model to food
+photography from the Gourmet Photography Dataset (GPD). The current phase
+covers environment setup, dataset preparation, reproducible baseline
+evaluation, and feature extraction. Domain adaptation and training are not
+implemented.
 
 ## Repository structure
 
 - `FG-IAA/`: original FGAesQ implementation, kept as close as possible to the
   authors' code.
 - `src/fgaesq_project/`: project-specific model loading, inference, and GPD
-  indexing helpers.
-- `scripts/`: setup checks, image inference, feature verification, and manifest
-  generation.
+  indexing, split, and evaluation helpers.
+- `scripts/`: setup checks, image inference, feature verification, manifest
+  generation, split preparation, and baseline evaluation.
 - `checkpoints/`: local pretrained weights; ignored by Git.
 - `data/gpd/`: local GPD files; ignored by Git.
 - `data/samples/`: local smoke-test images; ignored by Git.
@@ -129,10 +130,68 @@ python scripts\index_gpd.py `
   --output data\gpd_manifest.csv
 ```
 
-The index records relative paths, positive/negative labels, any `train`,
+The indexer displays processed images, total images, processing rate, ETA,
+valid/invalid counts, and duplicate counts using `tqdm`. It uses up to eight
+bounded worker threads for independent Pillow validation and SHA-256 reads,
+then performs deterministic duplicate resolution and manifest writing in path
+order. Use `--workers 1` for serial processing or `--limit 1000` for a smoke
+test.
+
+The manifest records relative paths, positive/negative labels, any `train`,
 `test`, or `validation` directory split, SHA-256 hashes, invalid images, and
-duplicates. If the downloaded layout does not contain split directories, the
-manifest marks the split as `unspecified`; it does not invent a test split.
+duplicates. Invalid or corrupted images are retained with an `error` value
+instead of stopping the complete index. If the downloaded layout does not
+contain split directories, the manifest marks the split as `unspecified`; it
+does not invent a test split. The command prints separate wall-clock timing
+and validation, hashing, and duplicate-detection timings.
+
+## Phase 2: reproducible baseline evaluation
+
+The extracted GPD layout has no reliable train/test directory markers, so the
+published split cannot be reconstructed from the downloaded partitions alone.
+Create a project-owned, fixed-seed stratified split:
+
+```powershell
+python scripts\prepare_gpd.py `
+  --input data\gpd_manifest.csv `
+  --output data\gpd_baseline_manifest.csv `
+  --metadata data\gpd_split_metadata.json `
+  --seed 20261124
+```
+
+This creates 70% train, 15% validation, and 15% test partitions. Exact
+duplicate SHA-256 groups are assigned to a single split. This is our
+reproducible split, not the original published GPD split, and its metadata is
+saved beside the manifest. The test set is not used for threshold selection.
+
+Run the pretrained baseline:
+
+```powershell
+python scripts\evaluate_baseline.py `
+  --manifest data\gpd_baseline_manifest.csv `
+  --data-root data\gpd `
+  --output-dir results\baseline `
+  --checkpoint checkpoints\FGAesQ.pt `
+  --device auto `
+  --batch-size 64 `
+  --seed 20261124
+```
+
+The evaluator:
+
+- reuses the official FGAesQ model and `DiffToken` preprocessing;
+- seeds Python, NumPy, PyTorch, and per-image preprocessing;
+- caches completed predictions in `results\baseline\predictions.csv`;
+- selects a score threshold using validation F1/accuracy only;
+- reports test ROC-AUC, accuracy, precision, recall, F1, confusion matrix, and
+  positive/negative mean scores;
+- writes `metrics.json`, `score_distributions.png`, `roc_curve.png`,
+  `confusion_matrix.png`, and `example_predictions.png`.
+
+The original preprocessing uses random patch selection for oversized images.
+The evaluation keeps that method and makes its random choices reproducible per
+image. Small GPU floating-point differences can remain when changing batch
+size or hardware; use the same seed, device, and batch size for exact reruns.
 
 ## Feature extraction verification
 
@@ -154,9 +213,9 @@ image. It does not train a food-specific head.
 
 Implemented: project-local paths, checkpoint loading with compatibility
 checks, CPU/CUDA device selection, explicit-error CSV inference, GPD
-manifesting, and 512-dimensional feature verification.
+manifesting, reproducible split preparation, cached baseline evaluation,
+report metrics/plots, and 512-dimensional feature verification.
 
-Not implemented: baseline evaluation protocol, food-specific scoring-head
-training, domain adaptation, or use of the GPD test set for model selection.
-The next phase is baseline evaluation followed by a separately designed
-domain-adaptation experiment.
+Not implemented: food-specific scoring-head training or domain adaptation. The
+next phase after this baseline is a separately designed domain-adaptation
+experiment.

@@ -1,0 +1,13 @@
+{
+  "source": "project_created_stratified_split",
+  "seed": 20261124,
+  "fractions": {
+    "train": 0.7,
+    "validation": 0.15,
+    "test": 0.15
+  },
+  "group_key": "sha256",
+  "duplicate_groups_kept_together": true,
+  "usable_images": 24000,
+  "excluded_invalid_images": 0
+}
