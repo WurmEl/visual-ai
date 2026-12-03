@@ -11,6 +11,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import joblib
 import numpy as np
 import torch
 from PIL import Image, ImageDraw
@@ -275,6 +276,75 @@ def main() -> int:
     baseline_test_scores = score[test]
     baseline_threshold = threshold_for_f1(labels[validation], baseline_validation_scores)
     baseline_test_metrics = metrics(labels[test], baseline_test_scores, baseline_threshold)
+    models_dir = output_dir / "models"
+    models_dir.mkdir(parents=True, exist_ok=True)
+    joblib.dump(score_model, models_dir / "score_logistic.joblib")
+    joblib.dump(feature_model, models_dir / "feature_logistic.joblib")
+    torch.save(mlp.state_dict(), models_dir / "mlp_state.pt")
+    mlp_mean, mlp_scale = mlp._phase3_norm  # type: ignore[attr-defined]
+    np.savez(models_dir / "mlp_normalization.npz", mean=mlp_mean, scale=mlp_scale)
+    model_metadata = {
+        "format": 1,
+        "warning": "These joblib and torch artifacts are locally generated and must not be loaded from untrusted sources.",
+        "seed": args.seed,
+        "feature_dimension": int(x.shape[1]),
+        "thresholds": {
+            "baseline": baseline_threshold,
+            "score_logistic": score_threshold,
+            "feature_logistic": feature_threshold,
+            "mlp": mlp_threshold,
+        },
+        "mlp": mlp_config,
+    }
+    (models_dir / "metadata.json").write_text(
+        json.dumps(model_metadata, indent=2) + "\n", encoding="utf-8"
+    )
+    export_rows = []
+    model_probabilities = {
+        "score_logistic": score_test,
+        "feature_logistic": feature_test,
+        "mlp": mlp_test,
+    }
+    model_thresholds = {
+        "score_logistic": score_threshold,
+        "feature_logistic": feature_threshold,
+        "mlp": mlp_threshold,
+    }
+    for split_name, split_mask, split_scores in (
+        ("validation", validation, {
+            "score_logistic": score_validation,
+            "feature_logistic": feature_validation,
+            "mlp": mlp_validation,
+        }),
+        ("test", test, model_probabilities),
+    ):
+        split_indices = np.flatnonzero(split_mask)
+        for relative_index, source_index in enumerate(split_indices):
+            row = {
+                "path": str(data["paths"][source_index]),
+                "label": int(labels[source_index]),
+                "split": split_name,
+                "fgaesq_score": float(score[source_index]),
+            }
+            for model_name, values in split_scores.items():
+                probability = float(values[relative_index])
+                row[f"{model_name}_probability"] = probability
+                row[f"{model_name}_prediction"] = int(probability >= model_thresholds[model_name])
+                row[f"{model_name}_threshold"] = model_thresholds[model_name]
+            export_rows.append(row)
+    with (output_dir / "predictions.csv").open("w", newline="", encoding="utf-8") as stream:
+        fields = list(export_rows[0])
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(export_rows)
+    with (output_dir / "validation_predictions.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows([row for row in export_rows if row["split"] == "validation"])
+    with (output_dir / "test_predictions.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows([row for row in export_rows if row["split"] == "test"])
     for result in results:
         result["baseline_roc_auc"] = float(roc_auc_score(labels[test], baseline_test_scores))
         result["roc_auc_difference"] = float(result["roc_auc"] - result["baseline_roc_auc"])

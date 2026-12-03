@@ -1,4 +1,4 @@
-# Phase 3 Experiment Summary
+# Phase 3/4 Experiment Summary
 
 This is an implementation summary, not the final academic report. All
 reported values below were measured with seed `20261124` on the existing
@@ -11,11 +11,13 @@ project-created GPD split.
 - Two exact-hash groups contain conflicting positive/negative labels. They
   remain unchanged in the train split and are reported by
   `results/gpd_audit.json`.
-- The diagnostic perceptual-hash audit found 119 groups, including 50 with
-  images in more than one split. These groups were not automatically removed
-  or used to change the established split.
+- The improved audit uses true Hamming distance on 64-bit 8x8 average hashes
+  with threshold 4. It reports 5,000 bounded candidate pairs, 2,211
+  cross-split candidate pairs, and 346 possible test images. These are
+  possible perceptual matches, not confirmed duplicates; contact-sheet review
+  is required before calling them leakage. The split was not changed.
 - Baseline metrics were recomputed with scikit-learn and match the original
-  report: test ROC-AUC `0.9163`, accuracy `0.8467`, precision `0.8317`,
+  report: test ROC-AUC `0.9162718913`, accuracy `0.8467`, precision `0.8317`,
   recall `0.9012`, and F1 `0.8650`.
 
 ## Frozen feature extraction
@@ -38,7 +40,11 @@ project-created GPD split.
 
 The MLP had the highest validation F1 (`0.9302`) and validation ROC-AUC
 (`0.9746`), so it is the validation-selected model. Its held-out test
-ROC-AUC was `0.9778`. The test set was not used for model selection.
+ROC-AUC was `0.9777944509`. The direct full-test ROC-AUC difference from the
+baseline is exactly `+0.0615225595`. The paired-bootstrap mean difference is
+`+0.0613083650` (95% CI `[+0.0537340486, +0.0688529692]`); these are different
+estimands and both use the same 3,600 test identifiers and labels. The test
+set was not used for model selection.
 
 ## Training-size ablation
 
@@ -60,6 +66,21 @@ continuous-score baseline use 1,000 resamples of the fixed test set:
 Results and full configurations are in `results/adaptation/metrics.json`.
 No encoder parameters were updated; the adaptation models use frozen
 features only.
+
+## Phase 4 reproducibility artifacts
+
+The rerun saved `score_logistic.joblib`, `feature_logistic.joblib`,
+`mlp_state.pt`, `mlp_normalization.npz`, and `metadata.json` under
+`results/adaptation/models/`. Reload verification succeeded for all 3,600
+test images with maximum probability difference below `1e-6`. The aligned
+exports are `results/adaptation/test_predictions.csv` and
+`validation_predictions.csv`; rows are keyed by image path rather than array
+position.
+
+The diagnostic exclusion analysis removes 346 possible test images and
+retains 3,254 images. It is not a corrected result: possible perceptual
+matches are not confirmed duplicates, and no model or threshold was tuned
+with this analysis. The primary test results above remain unchanged.
 
 ## Limitations
 

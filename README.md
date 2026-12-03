@@ -218,14 +218,18 @@ split:
 python scripts\audit_gpd.py `
   --manifest data\gpd_baseline_manifest.csv `
   --data-root data\gpd `
-  --output results\gpd_audit.json
+  --output results\gpd_audit.json `
+  --max-hamming 4 `
+  --max-pairs 5000
 ```
 
-The audit records conflicting exact hashes and diagnostic perceptual-hash
-groups. The current manifest has two exact hash groups with conflicting
+The audit records conflicting exact hashes and perceptual candidate pairs
+using true Hamming distance rather than exact perceptual-hash equality. It
+also writes `results\gpd_near_duplicate_contact_sheet.png`. A perceptual
+match is not proof of image identity; the established split is never
+modified. The current manifest has two exact hash groups with conflicting
 positive/negative labels. These rows remain in the train split and are not
-silently relabeled. Perceptual groups are diagnostic only and do not alter
-the established split.
+silently relabeled.
 
 Extract and cache all frozen 512-dimensional FGAesQ features:
 
@@ -263,7 +267,27 @@ Standardization is fitted on training data only. Thresholds and early
 stopping use validation data only; the test set is evaluated once. Results
 and paired bootstrap ROC-AUC differences are written to
 `results\adaptation\metrics.json` and `model_comparison.csv`, with ROC and
-training-ablation plots.
+training-ablation plots. The command also saves locally generated model
+artifacts under `results\adaptation\models\` and aligned prediction exports.
+These artifacts are excluded from Git.
+
+Verify that reloaded artifacts reproduce the exported predictions:
+
+```powershell
+python scripts\verify_saved_models.py
+```
+
+The saved `joblib` and PyTorch files are generated locally and must only be
+loaded from trusted files. A diagnostic sensitivity analysis can exclude test
+images involved in possible cross-split perceptual matches without changing
+the primary results or thresholds:
+
+```powershell
+python scripts\sensitivity_analysis.py
+```
+
+The primary metrics remain those in `results\adaptation\metrics.json`; the
+sensitivity output is not used for model selection.
 
 ## Current status and next phase
 
@@ -272,7 +296,8 @@ checks, CPU/CUDA device selection, explicit-error CSV inference, GPD
 manifesting, reproducible split preparation, cache validation, duplicate
 auditing, cached baseline evaluation, 512-dimensional frozen-feature
 extraction, score/feature/MLP adaptation, ablations, bootstrap intervals,
-and report plots.
+report plots, model persistence/reload verification, aligned prediction
+exports, and diagnostic near-duplicate contact sheets.
 
 Not implemented: full-model fine-tuning or a final academic report. The
 current adaptation experiments are lightweight classification heads over

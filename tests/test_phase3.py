@@ -84,3 +84,12 @@ def test_feature_cache_rejects_configuration_mismatch(tmp_path: Path) -> None:
         pass
     else:
         raise AssertionError("Cache configuration mismatch was accepted")
+
+
+def test_perceptual_hamming_distance_and_candidate_threshold() -> None:
+    audit = load_script("audit_gpd")
+    assert audit.hamming_distance(0, 0) == 0
+    assert audit.hamming_distance(0, 3) == 2
+    pairs = audit.candidate_pairs({"a": 0, "b": 1, "c": 1 << 20}, 1, 10)
+    assert ("a", "b", 1) in pairs
+    assert all(distance <= 1 for _, _, distance in pairs)
